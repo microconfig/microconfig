@@ -54,6 +54,24 @@ class MustachePartialsTest {
     }
 
     @Test
+    fun transformListsInIndentedPartials() {
+        write(
+            "components/app/application.yaml",
+            "clusters: [{hosts: 'server.blue:8080'}]\n" +
+                "mc.mustache.t: \${this@configDir}/main.txt -> rendered.txt\n",
+        )
+        write("components/app/main.txt", "servers:\n{{#clusters.0}}\n  {{>partial.txt}}\n{{/clusters.0}}\n")
+        write(
+            "components/app/partial.txt",
+            "{{#hosts|>a.b:c}}\n- {{a}}/{{b}}/{{c}}\n{{/hosts|>a.b:c}}\n",
+        )
+
+        build()
+
+        assertEquals("servers:\n  - server/blue/8080", Files.readString(destination.resolve("app/rendered.txt")).trimEnd())
+    }
+
+    @Test
     fun reportMissingRequiredPlaceholderInPartialBeforeWriting() {
         write(
             "components/app/application.yaml",

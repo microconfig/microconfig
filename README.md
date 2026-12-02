@@ -52,9 +52,11 @@ Real-life examples of every feature are in the [features guide](https://microcon
 | Value from another config type | `${type::component@key}` | `${app::orders@server.port}` |
 | Environment variable, system property | `${env@NAME}`, `${system@name}` | `${env@BUILD_NUMBER}` |
 | Expression | `#{...}` | `#{3 * 60 * 1000}` |
-| Property for placeholders only | `#var key: value` | `#var dbHost: 10.10.10.10` |
+| Temporary property | `#var key: value` | `#var dbHost: 10.10.10.10` |
+| Temporary YAML block | `.var:` | [Multiline and structured variables](#multiline-and-structured-variables) |
 | Remove an included property | `#var key:` | `#var datasource.minimum-pool-size:` |
 | Override for an environment | `application.<env>.yaml` | `application.prod.yaml` |
+| Override in the same YAML file | `+<env>.<key>: <value>` | `+prod.server.port: 8443` |
 | Template file | `mc.template.<name>: <from> -> <to>` | `mc.template.logback: ${logback-template@configDir}/logback.xml -> logback.xml` |
 | Build an environment | `microconfig -e <env>` | `microconfig -e prod` |
 | Build only some groups or services | `-g <groups>`, `-s <services>` | `microconfig -e dev -s orders` |
@@ -458,7 +460,7 @@ A placeholder can link to another placeholder. Microconfig can resolve them recu
 
 ## Temp properties
 
-If you want to declare temp properties that will be used by placeholders only and you don't want them to be included in the result config file, you can declare them with the `#var` keyword.
+Use `#var` to declare temporary properties for placeholders and templates. Microconfig omits them from the generated config.
 
 **oracle-common/application.yaml**
 ```yaml
@@ -482,6 +484,33 @@ In the example below, after the build, datasource.url will be: jdbc:oracle:thin:
  
 #var oracle.host: 100.30.162.80         
 ```
+
+### Multiline and structured variables
+
+Use `.var:` in YAML to group temporary properties and give them normal YAML
+values, including multiline strings, mappings and lists.
+
+**application.yaml**
+```yaml
+.var:
+  db:
+    host: db.local
+    port: 5432
+  banner: |-
+    Managed by Microconfig.
+    Rebuild to apply changes.
+
+datasource.url: jdbc:postgresql://${this@db.host}:${this@db.port}/orders
+
++prod:
+  .var:
+    db.host: db.prod
+```
+
+Place `.var:` at the top level or directly inside an environment block.
+The `prod` build uses `db.prod` in `datasource.url`. Templates can insert
+the multiline text using `${this@banner}`.
+
 ## Removing base properties
 With `#var` you can also remove properties from the result config file: include a config and redeclare any of its properties with `#var` to exclude it from the result.
 
@@ -653,7 +682,7 @@ releaseType: #{'${this@version}'.endsWith('-SNAPSHOT') ? 'snapshot' : 'release'}
 
 # Environment specific properties
 Microconfig allows specifying environment-specific properties (add/remove/override). For instance, you may want to increase the connection pool size for databases and the amount of memory in the prod environment.
-To add/remove/override properties for an environment, create an application.**${ENVNAME}**.yaml file in the config folder. 
+Use an `application.<env>.yaml` file or declare overrides inline in the same YAML file.
 
 Let's override the connection pool size for 'dev' and 'prod' and add one new param for 'dev'. 
 
@@ -696,7 +725,35 @@ When you build configs for a specific environment (for example, 'dev'), Microcon
 * application.yaml 
 * then add/override properties from application.dev.{anotherEnv}.yaml.
 * then add/override properties from application.dev.yaml.
- 
+
+## Inline environment overrides
+
+Use `+env:` for a block, `+env.key: value` for one property, or
+`+env1, env2:` to share an override. Put `+` before the first environment name.
+
+**application.yaml**
+```yaml
+datasource.maximum-pool-size: 10
+server.port: 8080
+
++dev, prod:
+  datasource.maximum-pool-size: 20
+
++prod:
+  server.port: 8443
+
++prod.datasource.maximum-pool-size: 50
+```
+
+This gives a pool size of `20` in `dev`, `50` in `prod`, and `10` elsewhere.
+Within a file, an override for a single environment takes precedence over a
+shared override for the same property. Replacing a YAML list in an override
+replaces the whole list. A later environment-specific file such as
+`application.prod.yaml` can override values from the base file.
+
+For temporary properties scoped to an environment, put a [`.var:` block](#multiline-and-structured-variables)
+directly inside `+env:`.
+
 ## Profiles and explicit environment names for includes and placeholders
 As we discussed, you can create environment-specific properties using the filename pattern application.${ENV}.yaml. You can use the same approach to create profile-specific properties.
 
@@ -870,6 +927,12 @@ mc.template.logback.fromFile: ${logback-template@configDir}/logback-prod.xml
 ## Mustache template engine support
 If resolving placeholders inside templates is not enough for you, you can use [Mustache template engine](https://mustache.github.io/mustache.5.html). With Mustache you can use loops, conditions and includes.
 
+### Conditions
+
+For a boolean, `{{#flag}}…{{/flag}}` renders when the flag is true and
+`{{^flag}}…{{/flag}}` renders when it is false or missing. An inverted section
+also renders for an empty list.
+
 Let's imagine we want to configure different Logback appenders in different environments. We can use the condition 'appender.rolling' and override its value per environment.
 
 ```
@@ -892,15 +955,16 @@ Let's imagine we want to configure different Logback appenders in different envi
 ```
 
  **logback-template/application.yaml**
- ```yaml   
+ ```yaml
 mc.mustache.logback.fromFile: ${logback-template@configDir}/logback.xml
-#var appender.rolling: true
- ``` 
 
- **logback-template/application.test.yaml**
- ```yaml   
-#var appender.rolling: false
- ``` 
+.var:
+  appender.rolling: true
+
++test:
+  .var:
+    appender.rolling: false
+ ```
 
 Microconfig uses Mustache if the template declaration starts with the `mc.mustache` prefix:
 ```
@@ -916,6 +980,76 @@ or the short version
 ``` 
 mc.template.logback: ${logback-template@configDir}/logback.mustache -> logger.xml
 ```
+
+### Iterate over YAML lists
+
+A section over a YAML list runs once per item. For a list of objects, use
+the current item's fields. For a list of scalar values, use `{{.}}`.
+
+**application.yaml**
+```yaml
+.var:
+  servers:
+    - {host: server1, port: 8080}
+    - {host: server2, port: 8081}
+  regions: [eu, us]
+
+mc.template.upstreams: ${this@configDir}/upstreams.mustache -> upstreams.txt
+```
+
+**upstreams.mustache**
+```mustache
+{{#servers}}
+server {{host}}:{{port}};
+{{/servers}}
+regions={{#regions}}{{.}}{{^-last}},{{/-last}}{{/regions}}
+```
+
+The inverted `-last` section adds commas between the regions. This generates
+the following `upstreams.txt`.
+
+```text
+server server1:8080;
+server server2:8081;
+regions=eu,us
+```
+
+### Iterate over comma-separated values
+
+With `hosts: server1:8080, server2:8081` in your config,
+`{{#hosts|>name}}{{name}}{{/hosts|>name}}` assigns each trimmed entry to
+`name`. To access each part separately, put a pattern of field names and
+delimiters in the section suffix:
+
+```mustache
+{{#hosts|>host:port}}
+- host: {{host}}
+  port: {{port}}
+{{/hosts|>host:port}}
+```
+
+Microconfig reserves `|>` in Mustache tags for these transformations. A pattern such as `|>name-name2:name3`
+splits `server-blue:8080` into `name`, `name2`, and `name3`. Use distinct field
+names and literal punctuation as delimiters. Fields must be non-empty. Commas
+separate list entries. The delimiters are matched from left to right. The last
+field gets the remaining text unless the pattern ends with a delimiter. For
+example, `|>host:port:` reads `8080` from `server1:8080:tcp` and discards `tcp`.
+The trailing delimiter is required in each entry.
+
+A numeric property is treated as one entry. Both `ports: 9090` and
+`ports: "9090"` give one iteration with `{{#ports|>port}}`.
+
+For a nested property, open its parent context and use the local key.
+The literal dot in this pattern splits `server.blue:8080` in `clusters.0.hosts`.
+
+```mustache
+{{#clusters.0}}
+{{#hosts|>name.group:port}}
+{{name}} / {{group}} / {{port}}
+{{/hosts|>name.group:port}}
+{{/clusters.0}}
+```
+
 ## Copy binary files
 To copy files as they are, without resolving placeholders, use the `mc.file.` prefix:
 ``` 

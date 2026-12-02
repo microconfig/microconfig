@@ -1,6 +1,6 @@
 package io.microconfig.core.properties.templates.impl
 
-import com.samskivert.mustache.Mustache
+import com.samskivert.mustache.Mustache.compiler
 import io.microconfig.core.properties.TypedProperties
 import io.microconfig.core.properties.io.yaml.YamlScalars
 import io.microconfig.core.properties.io.yaml.YamlTree
@@ -41,7 +41,8 @@ class MustacheTemplateProcessor(private val partialProcessor: UnaryOperator<Stri
         content: String,
         resolvePlaceholders: UnaryOperator<String>,
     ): com.samskivert.mustache.Template =
-        Mustache.compiler()
+        compiler()
+            .withCollector(MustacheListCollector)
             .withLoader { name -> readPartial(source, name, resolvePlaceholders) }
             .compile(content)
 
